@@ -20,7 +20,9 @@ package org.wso2.carbon.identity.oauth;
 
 import org.apache.commons.logging.Log;
 import org.apache.commons.logging.LogFactory;
+import org.wso2.carbon.context.CarbonContext;
 import org.wso2.carbon.core.AbstractAdmin;
+import org.wso2.carbon.identity.oauth.common.exception.InvalidOAuthClientException;
 import org.wso2.carbon.identity.oauth.dto.OAuthConsumerAppDTO;
 import org.wso2.carbon.identity.oauth.dto.OAuthConsumerSecretDTO;
 import org.wso2.carbon.identity.oauth.dto.OAuthIDTokenAlgorithmDTO;
@@ -29,8 +31,12 @@ import org.wso2.carbon.identity.oauth.dto.OAuthRevocationResponseDTO;
 import org.wso2.carbon.identity.oauth.dto.OAuthTokenExpiryTimeDTO;
 import org.wso2.carbon.identity.oauth.dto.ScopeDTO;
 import org.wso2.carbon.identity.oauth.dto.TokenBindingMetaDataDTO;
+import org.wso2.carbon.identity.oauth2.IdentityOAuth2Exception;
+import org.wso2.carbon.identity.oauth2.util.OAuth2Util;
 
 import java.util.List;
+
+import static org.wso2.carbon.identity.oauth.Error.INVALID_OAUTH_CLIENT;
 
 /**
  * OAuth admin service.
@@ -82,6 +88,7 @@ public class OAuthAdminService extends AbstractAdmin {
      */
     public OAuthConsumerAppDTO getOAuthApplicationData(String consumerKey) throws IdentityOAuthAdminException {
 
+        assertAppBelongsToCallerTenant(consumerKey);
         try {
             return oAuthAdminServiceImpl.getOAuthApplicationData(consumerKey);
         } catch (IdentityOAuthAdminException ex) {
@@ -145,6 +152,7 @@ public class OAuthAdminService extends AbstractAdmin {
      */
     public void updateConsumerApplication(OAuthConsumerAppDTO consumerAppDTO) throws IdentityOAuthAdminException {
 
+        assertAppBelongsToCallerTenant(consumerAppDTO.getOauthConsumerKey());
         try {
             oAuthAdminServiceImpl.updateConsumerApplication(consumerAppDTO);
         } catch (IdentityOAuthAdminException ex) {
@@ -158,6 +166,7 @@ public class OAuthAdminService extends AbstractAdmin {
      */
     public String getOauthApplicationState(String consumerKey) throws IdentityOAuthAdminException {
 
+        assertAppBelongsToCallerTenant(consumerKey);
         try {
             return oAuthAdminServiceImpl.getOauthApplicationState(consumerKey);
         } catch (IdentityOAuthAdminException ex) {
@@ -282,6 +291,7 @@ public class OAuthAdminService extends AbstractAdmin {
      */
     public void updateConsumerAppState(String consumerKey, String newState) throws IdentityOAuthAdminException {
 
+        assertAppBelongsToCallerTenant(consumerKey);
         try {
             oAuthAdminServiceImpl.updateConsumerAppState(consumerKey, newState);
         } catch (IdentityOAuthAdminException ex) {
@@ -297,6 +307,7 @@ public class OAuthAdminService extends AbstractAdmin {
      */
     public void updateOauthSecretKey(String consumerKey) throws IdentityOAuthAdminException {
 
+        assertAppBelongsToCallerTenant(consumerKey);
         try {
             oAuthAdminServiceImpl.updateOauthSecretKey(consumerKey);
         } catch (IdentityOAuthAdminException ex) {
@@ -313,6 +324,7 @@ public class OAuthAdminService extends AbstractAdmin {
      */
     public OAuthConsumerAppDTO updateAndRetrieveOauthSecretKey(String consumerKey) throws IdentityOAuthAdminException {
 
+        assertAppBelongsToCallerTenant(consumerKey);
         try {
             return oAuthAdminServiceImpl.updateAndRetrieveOauthSecretKey(consumerKey);
         } catch (IdentityOAuthAdminException ex) {
@@ -328,6 +340,7 @@ public class OAuthAdminService extends AbstractAdmin {
      */
     public void removeOAuthApplicationData(String consumerKey) throws IdentityOAuthAdminException {
 
+        assertAppBelongsToCallerTenant(consumerKey);
         // remove client credentials from cache.
         try {
             oAuthAdminServiceImpl.removeOAuthApplicationData(consumerKey);
@@ -426,6 +439,7 @@ public class OAuthAdminService extends AbstractAdmin {
      */
     public List<OAuthConsumerSecretDTO> getClientSecrets(String consumerKey) throws IdentityOAuthAdminException {
 
+        assertAppBelongsToCallerTenant(consumerKey);
         try {
             return oAuthAdminServiceImpl.getOAuthConsumerSecrets(consumerKey);
         } catch (IdentityOAuthAdminException ex) {
@@ -539,5 +553,40 @@ public class OAuthAdminService extends AbstractAdmin {
         }
 
         return ex;
+    }
+
+    /**
+     * Rejects the request unless the OAuth application named by the consumer key belongs to the caller's
+     * own tenant.
+     * <p>
+     * IDN_OAUTH_CONSUMER_APPS is keyed on CONSUMER_KEY alone, and the OAuth runtime resolves an
+     * application's tenant <i>from</i> that key while issuing and validating tokens, so the lookup itself
+     * cannot carry a tenant predicate without breaking those flows. This class is the remotely exposed
+     * admin surface, where an authenticated caller's tenant is established by {@link AbstractAdmin}, so
+     * the ownership check belongs here rather than in the shared implementation or the DAO.
+     * <p>
+     * A key belonging to another tenant and a key that does not exist are reported identically, so these
+     * operations do not become an existence oracle for other tenants' applications.
+     *
+     * @param consumerKey consumer key the operation would act on
+     * @throws IdentityOAuthAdminException if the application is not visible to the caller's tenant
+     */
+    private void assertAppBelongsToCallerTenant(String consumerKey) throws IdentityOAuthAdminException {
+
+        String callerTenantDomain = CarbonContext.getThreadLocalCarbonContext().getTenantDomain();
+        String appTenantDomain = null;
+        try {
+            appTenantDomain = OAuth2Util.getTenantDomainOfOauthApp(consumerKey);
+        } catch (InvalidOAuthClientException | IdentityOAuth2Exception e) {
+            // Reported below as though the application does not exist.
+            if (log.isDebugEnabled()) {
+                log.debug("Could not resolve the tenant of the OAuth app with consumerKey: " + consumerKey, e);
+            }
+        }
+        if (callerTenantDomain == null || appTenantDomain == null
+                || !appTenantDomain.equalsIgnoreCase(callerTenantDomain)) {
+            throw handleError(new IdentityOAuthClientException(INVALID_OAUTH_CLIENT.getErrorCode(),
+                    "Cannot find a valid OAuth client for consumerKey: " + consumerKey));
+        }
     }
 }
